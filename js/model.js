@@ -174,6 +174,45 @@ function computeNumbers(gid) {
   return out;
 }
 
+// Sessions held or planned after the last package, that no package holds (and were not set apart by hand):
+// the first one is where the next package starts.
+export function looseSessions(gid) {
+  const ser = seriesOf(gid), nums = numberSessions(gid), last = ser[ser.length - 1];
+  // After the last session any earlier package holds.
+  let prevEnd = '';
+  for (const e of sessionsOf(gid)) { const n = nums.get(e.id); if (n && n.series !== last && e.date > prevEnd) prevEnd = e.date; }
+  return sessionsOf(gid).filter(e => !e.outside && nums.get(e.id) === null && e.date >= LINKED_FROM && e.date > prevEnd);
+}
+// Keeps packages in step with the sessions, so a new package never waits for a tap:
+//  - the last package starts after a loose session that came right after the package before it (it was made a
+//    day or two late): its start moves back to that session, if the package has room for it;
+//  - the last package is full and a session has been held outside every package: the next package is created,
+//    same size, starting at that session, unpaid.
+export async function syncSeries(now = new Date()) {
+  const put = [];
+  for (const g of store.all('group').filter(x => !x.archived)) {
+    const ser = seriesOf(g.id);
+    if (!ser.length) continue;
+    const last = ser[ser.length - 1], loose = looseSessions(g.id);
+    if (!loose.length) continue;
+    const first = loose[0], nums = numberSessions(g.id);
+    const used = sessionsOf(g.id).filter(e => nums.get(e.id)?.series === last).length + (last.offset || 0);
+    // Moving back only right after a full package (not before a client's first package).
+    const prev = ser.length > 1 ? ser[ser.length - 2] : null;
+    const prevFull = prev && sessionsOf(g.id).filter(e => nums.get(e.id)?.series === prev).length + (prev.offset || 0) >= prev.size;
+    if (last.start > first.date) {
+      if (!prevFull) continue;
+      const between = loose.filter(e => e.date < last.start).length;
+      if (used + between <= last.size) { last.start = first.date; put.push(last); }
+    } else if (used >= last.size && liveStatus(first, now) === 'done' && first.date >= last.start) {
+      // A package made here and deleted by hand stays deleted.
+      if (!store.raw(`auto_${g.id}_${first.date}`)) put.push({ id: `auto_${g.id}_${first.date}`, kind: 'series', groupId: g.id, size: last.size, start: first.date, paid: false, auto: true });
+    }
+  }
+  if (put.length) await store.put(...put);
+  return put.length;
+}
+
 // A package is finished once all its sessions are behind us.
 export function seriesDone(s, now = new Date()) {
   const nums = numberSessions(s.groupId);
@@ -492,6 +531,7 @@ export async function refreshBills(now = new Date()) {
   if (billing) return;
   billing = true;
   try {
+    await syncSeries(now);
     const put = [];
     for (const p of store.all('payment')) {
       const s = store.get(p.seriesId);
