@@ -20,7 +20,7 @@ const items = [
   stamp({ id: 'a4', kind: 'entry', date: day(-6), start: 600, end: 690, title: 'گروه الف', cat: 'client', groupId: 'gA', status: 'cancelled', reason: 'مراجع نیومد', source: 'manual' }),
   stamp({ id: 'a5', kind: 'entry', date: day(-5), start: 600, end: 690, title: 'گروه الف', cat: 'client', groupId: 'gA', status: 'planned', source: 'manual', price: 2500000 }),
   stamp({ id: 'nowE', kind: 'entry', date: day(0), start: 0, end: 1439, title: 'گردان', cat: 'shift', status: 'planned', source: 'manual' }),
-  stamp({ id: 'tpl1', kind: 'template', from: day(-30), days: [0, 1, 2, 3, 4, 5, 6], start: 1200, end: 1260, title: 'گروه الف', cat: 'client', groupId: 'gA', headcount: null }),
+  stamp({ id: 'tpl1', kind: 'template', from: day(-4), days: [0, 1, 2, 3, 4, 5, 6], start: 1200, end: 1260, title: 'گروه الف', cat: 'client', groupId: 'gA', headcount: null }),
 ];
 const b = await chromium.launch(), errors = [], fails = [];
 const check = (name, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) fails.push(`${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`); };
