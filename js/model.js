@@ -539,6 +539,11 @@ export async function refreshBills(now = new Date()) {
       if ((p.how === 'tx' || p.how === 'existing') && !s.paid) { s.paid = true; s.paidAt = p.at; s.paidVia = 'hesab'; put.push(s); }
       if (p.how === 'undo' && s.paid && s.paidVia === 'hesab' && s.paidAt <= p.at) { s.paid = false; delete s.paidAt; delete s.paidVia; put.push(s); }
     }
+    // Gordan's money that «حساب من» saw arrive closes its month here, unless an amount was already written by hand.
+    const G = gordan();
+    let gNew = false;
+    for (const r of store.all('gordanpaid')) if (r.month && r.amount > 0 && G.paid[r.month] == null) { G.paid = { ...G.paid, [r.month]: r.amount }; gNew = true; }
+    if (gNew) put.push(store.get('gordan') ? G : { ...G, id: 'gordan', kind: 'gordanpay' });
     if (put.length) await store.put(...put);
     const bills = [];
     for (const s of store.all('series')) {
