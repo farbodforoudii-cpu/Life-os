@@ -650,8 +650,8 @@ const SHEETS = {
   groupEdit(s) {
     const g = s.id ? store.get(s.id) : { name: '', members: [], place: '' };
     return sheetHead(s.id ? 'ویرایش مراجع' : 'مراجع جدید') + `
-      <label class="fld">اسم گروه<input id="fName" value="${esc(g.name)}" placeholder="مثلاً عباس آقا و خانم فروزنده"></label>
-      <label class="fld">اعضا (با ویرگول جدا کن)<input id="fMembers" value="${esc((g.members || []).join('، '))}" placeholder="عباس، فروزنده"></label>
+      <label class="fld">اسم گروه<input id="fName" value="${esc(g.name)}" placeholder="مثلاً خانوادهٔ رضایی"></label>
+      <label class="fld">اعضا (با ویرگول جدا کن)<input id="fMembers" value="${esc((g.members || []).join('، '))}" placeholder="علی، سارا"></label>
       <label class="fld">محل جلسه‌ها (اختیاری)<input id="fPlace" value="${esc(g.place || '')}"></label>
       <div class="eyebrow">برای فاکتور (اختیاری)</div>
       <label class="fld">نام روی فاکتور<input id="fInvName" value="${esc(g.invoiceName || '')}" placeholder="${esc(g.name || '')}"></label>

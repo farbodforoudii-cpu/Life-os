@@ -258,7 +258,8 @@ export const awaitingPayment = (now = new Date()) =>
 // A package may be paid in several deposits. Each deposit «حساب من» links to a package is a `part_<its record>`
 // row (kind `partpay`: seriesId, amount; amount 0 once unlinked). The package counts as paid when the parts
 // reach its value (planned sessions at list price included), to the nearest thousand.
-export const partsOf = sid => store.all('partpay').filter(p => p.seriesId === sid && p.amount > 0);
+export const partsOf = sid => { const own = store.get(sid)?.partIds || [];
+  return store.all('partpay').filter(p => p.amount > 0 && (p.seriesId === sid || own.includes(p.id))); };
 export const gotFor = sid => partsOf(sid).reduce((a, p) => a + p.amount, 0);
 export function seriesDue(s) {
   const g = store.get(s.groupId), v = invoiceOf(s.id, { project: true });
@@ -528,9 +529,20 @@ function monthRows(now) {
   const open = awaitingPayment(now).filter(e => e.date >= LINKED_FROM), st = { open: open.reduce((s, e) => s + (priceOf(e) || 0), 0), openSessions: open.length };
   // Packages a deposit can go to, per client: every unpaid one that has started or starts within two weeks.
   const soon = dayKey(addDays(now, 14));
-  st.pk = groups().flatMap(g => seriesOf(g.id).filter(x => !x.paid && x.start <= soon).map(x => {
-    const d = seriesDue(x); return { s: x.id, g: g.id, name: g.name, start: x.start, size: x.size, total: d.total, got: d.got };
-  }));
+  st.pk = groups().flatMap(g => {
+    const ser = seriesOf(g.id), members = g.members || [];
+    const list = ser.filter(x => !x.paid && x.start <= soon).map(x => {
+      const d = seriesDue(x); return { s: x.id, g: g.id, name: g.name, members, start: x.start, size: x.size, total: d.total, got: d.got };
+    });
+    // Still coming (a session in the last three weeks or one planned) and nothing owed: the next package, to pay ahead.
+    const last = ser[ser.length - 1], gs = groupStatus(g.id, now);
+    const coming = gs.next || (gs.last && gs.last.date >= dayKey(addDays(now, -21)));
+    if (!list.length && last && coming) {
+      const row = priceRow(g, todayKey()), each = row && row.by[members.length];
+      if (each != null) list.push({ s: `next:${g.id}`, g: g.id, name: g.name, members, start: gs.next ? gs.next.date : todayKey(), size: last.size, total: each * last.size, got: 0, next: true });
+    }
+    return list;
+  });
   // For «حساب من»: what each client owes (held, unpaid sessions) and which packages are about to need renewing,
   // with the next package's value at today's price for the group's size.
   const by = new Map();
@@ -583,6 +595,20 @@ export async function refreshBills(now = new Date()) {
     let gNew = false;
     for (const r of store.all('gordanpaid')) if (r.month && r.amount > 0 && G.paid[r.month] == null) { G.paid = { ...G.paid, [r.month]: r.amount }; gNew = true; }
     if (gNew) put.push(store.get('gordan') ? G : { ...G, id: 'gordan', kind: 'gordanpay' });
+    // A deposit for a client's next package (none exists yet, `next:<group>`): it goes to the client's first
+    // unpaid package if one has appeared since, else a new package is made for it (same size as the last,
+    // starting at the next session), so paying ahead never waits for a tap here.
+    for (const p of store.all('partpay').filter(x => String(x.seriesId).startsWith('next:') && x.amount > 0)) {
+      const gid = p.seriesId.slice(5), ser = seriesOf(gid);
+      if (ser.some(x => (x.partIds || []).includes(p.id))) continue;
+      const open = ser.filter(x => !x.paid).sort((a, b) => a.start.localeCompare(b.start))[0];
+      if (open) { open.partIds = [...(open.partIds || []), p.id]; put.push(open); continue; }
+      const last = ser[ser.length - 1];
+      if (!last || !store.get(gid)) continue;
+      const nxt = sessionsOf(gid).find(e => e.date > todayKey()) || null;
+      put.push({ id: `next_${gid}_${p.txId || p.id}`, kind: 'series', groupId: gid, size: last.size, start: nxt ? nxt.date : todayKey(), paid: false, partIds: [p.id] });
+    }
+    if (put.length) { await store.put(...put); put.length = 0; }
     // Paid in parts: closed once the parts reach the package's value; reopened if a part is taken back.
     for (const sr of store.all('series')) {
       if (!partsOf(sr.id).length && !sr.byParts) continue;
