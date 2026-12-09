@@ -254,6 +254,35 @@ export function isPaid(e) {
 export const awaitingPayment = (now = new Date()) =>
   store.all('entry').filter(e => e.cat === 'client' && isActive(e) && liveStatus(e, now) === 'done' && !isPaid(e)).sort(byTime);
 
+// ---------- payments in parts (written by «حساب من») ----------
+// A package may be paid in several deposits. Each deposit «حساب من» links to a package is a `part_<its record>`
+// row (kind `partpay`: seriesId, amount; amount 0 once unlinked). The package counts as paid when the parts
+// reach its value (planned sessions at list price included), to the nearest thousand.
+export const partsOf = sid => store.all('partpay').filter(p => p.seriesId === sid && p.amount > 0);
+export const gotFor = sid => partsOf(sid).reduce((a, p) => a + p.amount, 0);
+export function seriesDue(s) {
+  const g = store.get(s.groupId), v = invoiceOf(s.id, { project: true });
+  if (!v) return { total: 0, got: gotFor(s.id) };
+  let total = v.total;
+  const row = priceRow(g, todayKey()), each = row && g ? row.by[(g.members || []).length] : null;
+  if (v.unplanned && each != null) total += v.unplanned * each;
+  return { total, got: gotFor(s.id) };
+}
+// What is still owed for sessions held: their value, less what already came in parts for their package.
+export function owedNow(now = new Date()) {
+  const wait = awaitingPayment(now), byGroup = new Map(), bySeries = new Map();
+  for (const e of wait) {
+    const p = priceOf(e) || 0, sid = e.groupId ? numberSessions(e.groupId).get(e.id)?.series?.id : null;
+    if (sid) bySeries.set(sid, (bySeries.get(sid) || 0) + p);
+    if (e.groupId) byGroup.set(e.groupId, (byGroup.get(e.groupId) || 0) + p);
+  }
+  for (const [sid, v] of bySeries) {
+    const got = Math.min(v, gotFor(sid)), s = store.get(sid);
+    if (got && s) byGroup.set(s.groupId, Math.max(0, byGroup.get(s.groupId) - got));
+  }
+  return { wait, byGroup, total: [...byGroup.values()].reduce((a, v) => a + v, 0) + wait.filter(e => !e.groupId).reduce((a, e) => a + (priceOf(e) || 0), 0) };
+}
+
 // ---------- prices & invoices ----------
 // A group's price list has rows that hold from a given day, one price per number of people present.
 // A session's own `price` (as billed) wins; otherwise the row in force on its date, for its headcount.
@@ -301,7 +330,7 @@ export const profile = () => store.get('profile') || { id: 'profile', kind: 'pro
 // there only when the user confirms; the answer comes back as a payment record (`pay_<package id>`, written by
 // «حساب من») and marks the package paid here. Only this app writes bills and packages, only «حساب من» writes
 // payments, so the two never overwrite each other.
-const BILL_KEYS = ['groupId', 'name', 'total', 'count', 'missing', 'from', 'to', 'period', 'paid', 'ahead'];
+const BILL_KEYS = ['groupId', 'name', 'total', 'count', 'missing', 'from', 'to', 'period', 'paid', 'ahead', 'got'];
 const periodOf = rows => {
   const ms = [...new Set(rows.map(r => jMonthYear(fromDayKey(r.e.date))))];
   return ms.length > 1 ? `${ms[0].split(' ')[0]}–${ms[ms.length - 1]}` : ms[0] || '';
@@ -435,9 +464,9 @@ export function cashPlan(now = new Date()) {
       let total = v.total, count = v.rows.length;
       const row = priceRow(g, today), each = row && row.by[(g.members || []).length];
       if (v.unplanned && each != null) { total += v.unplanned * each; count += v.unplanned; }
-      const date = late ? today : v.unplanned ? null : to;
-      if (date && date >= stop) continue;
-      items.push({ date, name: g.name, g: g.id, amount: total, type: 'package', sessions: count, left: left + v.unplanned, late, missing: v.missing });
+      const date = late ? today : v.unplanned ? null : to, got = gotFor(s.id);
+      if ((date && date >= stop) || total - got < 1000) continue;
+      items.push({ date, name: g.name, g: g.id, amount: total - got, got, total, type: 'package', sessions: count, left: left + v.unplanned, late, missing: v.missing });
     }
     // The pattern after the current package: next packages of the same size, until the month ends.
     if (!lastEnd || !tpls.length || lastEnd >= stop) continue;
@@ -497,6 +526,11 @@ function monthRows(now) {
   }
   // Only from the day the two apps were linked (1405/08/04): older unpaid sessions are settled history, not money ahead.
   const open = awaitingPayment(now).filter(e => e.date >= LINKED_FROM), st = { open: open.reduce((s, e) => s + (priceOf(e) || 0), 0), openSessions: open.length };
+  // Packages a deposit can go to, per client: every unpaid one that has started or starts within two weeks.
+  const soon = dayKey(addDays(now, 14));
+  st.pk = groups().flatMap(g => seriesOf(g.id).filter(x => !x.paid && x.start <= soon).map(x => {
+    const d = seriesDue(x); return { s: x.id, g: g.id, name: g.name, start: x.start, size: x.size, total: d.total, got: d.got };
+  }));
   // For «حساب من»: what each client owes (held, unpaid sessions) and which packages are about to need renewing,
   // with the next package's value at today's price for the group's size.
   const by = new Map();
@@ -507,7 +541,12 @@ function monthRows(now) {
     x.n++; x.amount += priceOf(e) || 0; if (e.date < x.since) x.since = e.date;
     by.set(g.id, x);
   }
-  st.byGroup = [...by.values()].sort((a, b) => b.amount - a.amount);
+  // Less what already came in parts for those packages.
+  const perSeries = new Map();
+  for (const e of open) { const sid = e.groupId && numberSessions(e.groupId).get(e.id)?.series?.id; if (sid) perSeries.set(sid, (perSeries.get(sid) || 0) + (priceOf(e) || 0)); }
+  for (const [sid, v] of perSeries) { const x = by.get(store.get(sid)?.groupId); if (x) x.amount -= Math.min(v, gotFor(sid)); }
+  st.byGroup = [...by.values()].filter(x => x.amount > 0).sort((a, b) => b.amount - a.amount);
+  st.open = st.byGroup.reduce((a, x) => a + x.amount, 0);
   st.renew = groups().map(g => {
     const gs = groupStatus(g.id, now), cur = gs.current;
     if (!cur || gs.left > 1) return null;
@@ -521,7 +560,7 @@ function monthRows(now) {
   const plan = cashPlan(now), oldPlan = store.get('life_plan');
   if (!oldPlan || !same(oldPlan.items, plan.items) || oldPlan.month !== plan.month || !same(oldPlan.later, plan.later))
     rows.push({ ...(oldPlan || { id: 'life_plan', kind: 'lifeplan' }), ...plan });
-  if (!old || old.open !== st.open || old.openSessions !== st.openSessions || !same(old.byGroup, st.byGroup) || !same(old.renew, st.renew))
+  if (!old || old.open !== st.open || old.openSessions !== st.openSessions || !same(old.byGroup, st.byGroup) || !same(old.renew, st.renew) || !same(old.pk, st.pk))
     rows.push({ ...(old || { id: 'life_status', kind: 'lifestatus' }), ...st });
   return rows;
 }
@@ -544,6 +583,13 @@ export async function refreshBills(now = new Date()) {
     let gNew = false;
     for (const r of store.all('gordanpaid')) if (r.month && r.amount > 0 && G.paid[r.month] == null) { G.paid = { ...G.paid, [r.month]: r.amount }; gNew = true; }
     if (gNew) put.push(store.get('gordan') ? G : { ...G, id: 'gordan', kind: 'gordanpay' });
+    // Paid in parts: closed once the parts reach the package's value; reopened if a part is taken back.
+    for (const sr of store.all('series')) {
+      if (!partsOf(sr.id).length && !sr.byParts) continue;
+      const d = seriesDue(sr), full = d.total > 0 && d.got >= d.total - 1000;
+      if (!sr.paid && full) { Object.assign(sr, { paid: true, paidVia: 'hesab', paidAt: now.toISOString(), byParts: true }); put.push(sr); }
+      else if (sr.paid && sr.byParts && !full) { sr.paid = false; delete sr.paidVia; delete sr.paidAt; delete sr.byParts; put.push(sr); }
+    }
     if (put.length) await store.put(...put);
     const bills = [];
     for (const s of store.all('series')) {
@@ -562,7 +608,7 @@ export async function refreshBills(now = new Date()) {
       }
       const want = { groupId: g.id, name: g.name, total, count, missing: v.missing,
         from: v.rows[0]?.e.date || s.start, to: v.rows[v.rows.length - 1]?.e.date || s.start, period: periodOf(v.rows), paid: !!s.paid,
-        ahead: ahead || (!!old?.ahead && !seriesDone(s, now)) };
+        ahead: ahead || (!!old?.ahead && !seriesDone(s, now)), got: gotFor(s.id) };
       if (old && BILL_KEYS.every(k => old[k] === want[k])) continue;
       bills.push({ ...(old || { id, kind: 'bill', seriesId: s.id, issuedAt: now.toISOString() }), ...want });
     }

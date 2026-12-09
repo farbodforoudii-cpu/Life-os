@@ -7,7 +7,7 @@ import {
   weekStart, fmtTime, toMin, toNum, toHHMM, weekdayName, jDayMonth, jMonthYear, daysLabel,
   newEntry, logChange, liveStatus, isActive, byTime, entriesOn, ensureRange, applyTemplate,
   groups, seriesOf, sessionInfo, groupStatus, numberSessions, headcount, lastHeadcount, learnedPresets, isPaid, awaitingPayment,
-  minutesOf, timeLabel, timeRange, usualMinutes, guessAt, patternTips, dayMoney, learnTitle, seriesDone, refreshBills, monthStats, monthKeyOf, shiftPay, shiftRate, GORDAN_RE, gordan, gordanMonth, priceRow, priceOf, sessionKind, money, invoiceOf, profile, headcountChoices,
+  owedNow, seriesDue, minutesOf, timeLabel, timeRange, usualMinutes, guessAt, patternTips, dayMoney, learnTitle, seriesDone, refreshBills, monthStats, monthKeyOf, shiftPay, shiftRate, GORDAN_RE, gordan, gordanMonth, priceRow, priceOf, sessionKind, money, invoiceOf, profile, headcountChoices,
 } from './model.js';
 
 const $ = s => document.querySelector(s);
@@ -246,8 +246,7 @@ function groupPriceNow(g) {
 
 function clients() {
   const list = groups(), now = new Date(), k = monthKeyOf(dayKey(now)), M = monthStats(now)[k] || {};
-  const wait = awaitingPayment(now), owed = wait.reduce((a, e) => a + (priceOf(e) || 0), 0);
-  const owedBy = new Map(); for (const e of wait) if (e.groupId) owedBy.set(e.groupId, (owedBy.get(e.groupId) || 0) + (priceOf(e) || 0));
+  const OW = owedNow(now), wait = OW.wait, owed = OW.total, owedBy = OW.byGroup;
   const ready = list.flatMap(g => seriesOf(g.id)).filter(x => !x.paid && seriesDone(x)).map(x => invoiceOf(x.id));
   const top = `<div class="ct-tiles stagger">
       <div class="ct"><span>مراجع فعال</span><b>${fa(list.length)}</b><em>${fa(list.reduce((a, g) => a + (g.members || []).length, 0))} نفر</em></div>
@@ -394,7 +393,7 @@ function report() {
   const clientsH = gl.length ? gl.map(g => `<div class="rrow2"><div class="rr-top"><b>${esc(g.name)}</b><span>${fa(g.n)} جلسه${g.value ? `، ${short(g.value)} تومان` : ''}</span></div><div class="rr-bar"><i style="width:${(g.n / gmax * 100).toFixed(0)}%"></i></div>${g.unpaid ? `<em class="unpaid">${fa(g.unpaid)} جلسه پرداخت نشده</em>` : ''}</div>`).join('') : '<p class="rhint">جلسه‌ای در این بازه نیست.</p>';
   const sl = [...S.shiftsBy.entries()];
   const shiftsH = sl.length ? sl.map(([t, x]) => `<div class="rrow2"><div class="rr-top"><b>${esc(t)}</b><span>${fa(x.n)} شیفت، ${hrs(x.min)} ساعت</span></div><em>${x.known ? `میانگین ${fa(Math.round(x.ppl / x.known * 10) / 10).replace('.', '٫')} شاگرد (از ${fa(x.known)} شیفت با تعداد ثبت‌شده)` : 'تعداد شاگردها ثبت نشده'}</em></div>`).join('') : '<p class="rhint">شیفتی در این بازه نیست.</p>';
-  const wait = awaitingPayment(now), owed = wait.reduce((a, e) => a + (priceOf(e) || 0), 0);
+  const OW = owedNow(now), wait = OW.wait, owed = OW.total;
   const money = mode === 'month' ? store.get(`money_${P.key}`) : null;
   const owedH = `<div class="card rcard"><h3>پرداخت‌ها</h3>
     <div class="rrow2"><div class="rr-top"><b>طلب باز</b><span>${owed ? `${short(owed)} تومان` : 'هیچ'}</span></div><em>${wait.length ? `${fa(wait.length)} جلسهٔ برگزارشده که هنوز پرداخت نشده (همهٔ زمان‌ها)` : 'همهٔ جلسه‌های برگزارشده پرداخت شده‌اند'}</em></div>
@@ -508,6 +507,13 @@ const catChips = sel => `<div class="chips">${Object.entries(CATS).map(([c, l]) 
 // With `auto`, the end stays «usual length» until it is changed by hand.
 const timeInputs = (s, e, auto = false) => `<div class="times"><label>شروع<input type="time" id="fStart" value="${toHHMM(s)}"></label><label>پایان<input type="time" id="fEnd" value="${auto ? '' : toHHMM(e)}"${auto ? ' data-auto="1"' : ''}></label></div>${auto ? '<div class="eyebrow" id="autoHint">اگر پایان خالی بماند، مدت معمول همان کار در نظر گرفته می‌شود.</div>' : ''}`;
 
+// Paid, not paid, or paid in parts so far («۱۲ از ۳۲ م رسیده»: deposits «حساب من» linked to this package ÷ its value).
+const paidChip = x => {
+  if (x.paid) return `<button class="chip small sel" data-paid="${x.id}">پرداخت شده</button>`;
+  const d = seriesDue(x);
+  return d.got ? `<button class="chip small part-chip" data-paid="${x.id}">${short(d.got)} از ${short(d.total)} رسیده</button>`
+    : `<button class="chip small warn-chip" data-paid="${x.id}">پرداخت نشده</button>`;
+};
 const SHEETS = {
   add(s) {
     const now = new Date(), isToday = s.dayOff === 0, m = minutesNow(now);
@@ -630,13 +636,13 @@ const SHEETS = {
           <b>${st.left <= 0 ? 'دوره تمام شد' : `${fa(st.left)} جلسه مانده`}</b>
           <small>${st.next ? `جلسهٔ بعد: ${weekdayName(fromDayKey(st.next.date))} ${fmtTime(st.next.start)}` : 'جلسهٔ بعدی در برنامه نیست'}</small>
           <small>تا امروز ${short(doneVal)} تومان${vc && vc.total > doneVal ? `، کل دوره حدود ${short(vc.total)}` : ''}</small>
-          <span class="gp-acts"><button class="chip small ${cur.paid ? 'sel' : 'warn-chip'}" data-paid="${cur.id}">${cur.paid ? 'پرداخت شده' : 'پرداخت نشده'}</button><button class="chip small" data-act="invoice" data-id="${cur.id}">${seriesDone(cur) ? 'فاکتور' : 'پیش‌فاکتور'}</button><button class="chip small" data-act="series-edit" data-id="${cur.id}">ویرایش دوره</button></span></div></div>` : '<button class="wide-btn" data-act="series-new">شروع نخستین دوره</button>'}
+          <span class="gp-acts">${paidChip(cur)}<button class="chip small" data-act="invoice" data-id="${cur.id}">${seriesDone(cur) ? 'فاکتور' : 'پیش‌فاکتور'}</button><button class="chip small" data-act="series-edit" data-id="${cur.id}">ویرایش دوره</button></span></div></div>` : '<button class="wide-btn" data-act="series-new">شروع نخستین دوره</button>'}
       <div class="sh-sub"><b>قیمت هر جلسه</b><button class="pill-btn" data-act="prices" data-id="${g.id}">تغییر قیمت</button></div>
       ${row ? `<div class="gp-prices">${Object.entries(row.by).map(([n, v]) => `<div><span>${n === '1' ? 'خصوصی' : `${fa(n)} نفر`}</span><b>${short(v)}</b></div>`).join('')}</div><p class="hint">از ${jFull(row.from)}، به تومان. مبلغ هر جلسه با تعداد حاضران همان جلسه حساب می‌شود.</p>` : `<button class="wide-btn ghost" data-act="prices" data-id="${g.id}">قیمت وارد نشده؛ بزن تا وارد کنی</button>`}
       <div class="sh-sub"><b>دوره‌ها</b><button class="pill-btn" data-act="series-new">+ دورهٔ جدید</button></div>
       <div class="gp-list">${series.length ? series.map(x => { const v = invoiceOf(x.id); return `<div class="gp-sr">
         <button class="gp-sr-main" data-act="series-edit" data-id="${x.id}"><b>${period(v)}</b><small>${fa(v.rows.length)} از ${fa(x.size)} جلسه${v.total ? `، ${short(v.total)} تومان` : ''}</small></button>
-        <button class="chip small" data-act="invoice" data-id="${x.id}">${seriesDone(x) ? 'فاکتور' : 'پیش‌فاکتور'}</button><button class="chip small ${x.paid ? 'sel' : 'warn-chip'}" data-paid="${x.id}">${x.paid ? 'پرداخت شده' : 'پرداخت نشده'}</button></div>`; }).join('') : '<p class="hint">هنوز دوره‌ای نیست.</p>'}</div>
+        <button class="chip small" data-act="invoice" data-id="${x.id}">${seriesDone(x) ? 'فاکتور' : 'پیش‌فاکتور'}</button>${paidChip(x)}</div>`; }).join('') : '<p class="hint">هنوز دوره‌ای نیست.</p>'}</div>
       <div class="sh-sub"><b>جلسه‌های اخیر</b></div>
       <div class="gp-list">${hist.length ? hist.map(e => { const n = nums.get(e.id), p = priceOf(e); return `<button class="gp-hs ${isActive(e) ? '' : 'cancelled'}" data-open="${e.id}"><b>${isActive(e) ? (n ? fa(n.n) : '–') : '✕'}</b><span>${jFull(e.date)}<small>${isActive(e) ? sessionKind(e) : (e.reason || 'لغو')}</small></span><em>${isActive(e) && p != null ? short(p) : ''}</em></button>`; }).join('') : '<p class="hint">هنوز جلسه‌ای ثبت نشده.</p>'}</div>`;
   },
