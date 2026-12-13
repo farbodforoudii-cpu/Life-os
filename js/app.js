@@ -1070,7 +1070,7 @@ document.addEventListener('click', async ev => {
     const il = t.closest('[data-invlang]');
     if (il) { const g = invoiceOf(s.id).g; g.invoiceLang = il.dataset.invlang; await store.put(g); renderSheet(); return; }
     const pd = t.closest('[data-paid]');
-    if (pd) { const x = store.get(pd.dataset.paid); x.paid = !x.paid; await store.put(x); renderSheet(); await render(false); if (x.paid) island('پرداخت ثبت شد', store.get(x.groupId).name, '', 'دوره', 'تسویه شد'); return; }
+    if (pd) { const x = store.get(pd.dataset.paid); x.paid = !x.paid; delete x.paidVia; delete x.paidAt; delete x.paidTx; delete x.byParts; await store.put(x); renderSheet(); await render(false); if (x.paid) island('پرداخت ثبت شد', store.get(x.groupId).name, '', 'دوره', 'تسویه شد'); return; }
   }
 
   // add sheet
@@ -1174,7 +1174,7 @@ document.addEventListener('click', async ev => {
 
   if (s.kind === 'group') {
     const pd = t.closest('[data-paid]');
-    if (pd) { const x = store.get(pd.dataset.paid); x.paid = !x.paid; await store.put(x); renderSheet(); await render(false); return; }
+    if (pd) { const x = store.get(pd.dataset.paid); x.paid = !x.paid; delete x.paidVia; delete x.paidAt; delete x.paidTx; delete x.byParts; await store.put(x); renderSheet(); await render(false); return; }
   }
 
   if (s.kind === 'groupEdit' && act === 'save-group') {

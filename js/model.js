@@ -587,8 +587,7 @@ export async function refreshBills(now = new Date()) {
     for (const p of store.all('payment')) {
       const s = store.get(p.seriesId);
       if (!s) continue;
-      if ((p.how === 'tx' || p.how === 'existing') && !s.paid) { s.paid = true; s.paidAt = p.at; s.paidVia = 'hesab'; put.push(s); }
-      if (p.how === 'undo' && s.paid && s.paidVia === 'hesab' && s.paidAt <= p.at) { s.paid = false; delete s.paidAt; delete s.paidVia; put.push(s); }
+      if (applyReceipt(s, p)) put.push(s);
     }
     // Gordan's money that «حساب من» saw arrive closes its month here, unless an amount was already written by hand.
     const G = gordan();
@@ -839,4 +838,22 @@ export function applyGordan(g, rows) {
     changed = true;
   }
   return changed;
+}
+
+
+// Match an atomic reversal to the exact receipt. Legacy responses keep their previous behavior.
+export function applyReceipt(series, payment) {
+  if (payment.how === 'tx' || payment.how === 'existing') {
+    if (series.paid) return false;
+    Object.assign(series, { paid: true, paidAt: payment.at, paidVia: 'hesab' });
+    if (payment.atomic) series.paidTx = payment.txId;
+    return true;
+  }
+  if (payment.how !== 'undo' || !series.paid || series.byParts || series.paidVia !== 'hesab' ||
+      series.paidAt > payment.at || (payment.atomic && series.paidTx !== payment.txId)) return false;
+  series.paid = false;
+  delete series.paidAt;
+  delete series.paidVia;
+  delete series.paidTx;
+  return true;
 }
