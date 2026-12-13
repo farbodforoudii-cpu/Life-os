@@ -587,13 +587,11 @@ export async function refreshBills(now = new Date()) {
     for (const p of store.all('payment')) {
       const s = store.get(p.seriesId);
       if (!s) continue;
-      if ((p.how === 'tx' || p.how === 'existing') && !s.paid) { s.paid = true; s.paidAt = p.at; s.paidVia = 'hesab'; put.push(s); }
-      if (p.how === 'undo' && s.paid && s.paidVia === 'hesab' && s.paidAt <= p.at) { s.paid = false; delete s.paidAt; delete s.paidVia; put.push(s); }
+      if (applyReceipt(s, p)) put.push(s);
     }
     // Gordan's money that «حساب من» saw arrive closes its month here, unless an amount was already written by hand.
     const G = gordan();
-    let gNew = false;
-    for (const r of store.all('gordanpaid')) if (r.month && r.amount > 0 && G.paid[r.month] == null) { G.paid = { ...G.paid, [r.month]: r.amount }; gNew = true; }
+    const gNew = applyGordan(G, store.all('gordanpaid'));
     if (gNew) put.push(store.get('gordan') ? G : { ...G, id: 'gordan', kind: 'gordanpay' });
     // A deposit for a client's next package (none exists yet, `next:<group>`): it goes to the client's first
     // unpaid package if one has appeared since, else a new package is made for it (same size as the last,
@@ -825,4 +823,37 @@ export function dayMoney(k, txs) {
   }
   for (const g of guesses) g.end = Math.min(Math.max(g.lastMin, g.start) + 30, 24 * 60 - 1);
   return { rows, guesses };
+}
+
+// Legacy values have no provenance. Preserve them until explicitly released.
+export function applyGordan(g, rows) {
+  let changed = false;
+  for (const { month, amount } of rows) {
+    if (!month || !Number.isFinite(amount) || amount < 0) continue;
+    if (g.paid[month] != null && g.autoPaid?.[month] !== g.paid[month]) continue;
+    if ((g.paid[month] ?? 0) === amount) continue;
+    g.autoPaid = { ...g.autoPaid };
+    if (amount) g.paid[month] = g.autoPaid[month] = amount;
+    else { delete g.paid[month]; delete g.autoPaid[month]; }
+    changed = true;
+  }
+  return changed;
+}
+
+
+// Match an atomic reversal to the exact receipt. Legacy responses keep their previous behavior.
+export function applyReceipt(series, payment) {
+  if (payment.how === 'tx' || payment.how === 'existing') {
+    if (series.paid) return false;
+    Object.assign(series, { paid: true, paidAt: payment.at, paidVia: 'hesab' });
+    if (payment.atomic) series.paidTx = payment.txId;
+    return true;
+  }
+  if (payment.how !== 'undo' || !series.paid || series.byParts || series.paidVia !== 'hesab' ||
+      series.paidAt > payment.at || (payment.atomic && series.paidTx !== payment.txId)) return false;
+  series.paid = false;
+  delete series.paidAt;
+  delete series.paidVia;
+  delete series.paidTx;
+  return true;
 }
