@@ -1023,6 +1023,7 @@ document.addEventListener('click', async ev => {
     if (v === null) return;
     const n = toNum(v);
     if (act === 'gordan-rate') { if (!n) return; G.perHead = n; } else if (n) G.paid[mk] = n; else delete G.paid[mk];
+    if (act === 'gordan-paid') { G.autoPaid = { ...G.autoPaid }; delete G.autoPaid[mk]; }
     await store.put(G); await render(false); if (state.sheet?.kind === 'gordanInfo') renderSheet(); toast('ذخیره شد'); return;
   }
   if (act === 'shift-pay') {

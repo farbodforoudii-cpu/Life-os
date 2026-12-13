@@ -592,8 +592,7 @@ export async function refreshBills(now = new Date()) {
     }
     // Gordan's money that «حساب من» saw arrive closes its month here, unless an amount was already written by hand.
     const G = gordan();
-    let gNew = false;
-    for (const r of store.all('gordanpaid')) if (r.month && r.amount > 0 && G.paid[r.month] == null) { G.paid = { ...G.paid, [r.month]: r.amount }; gNew = true; }
+    const gNew = applyGordan(G, store.all('gordanpaid'));
     if (gNew) put.push(store.get('gordan') ? G : { ...G, id: 'gordan', kind: 'gordanpay' });
     // A deposit for a client's next package (none exists yet, `next:<group>`): it goes to the client's first
     // unpaid package if one has appeared since, else a new package is made for it (same size as the last,
@@ -825,4 +824,19 @@ export function dayMoney(k, txs) {
   }
   for (const g of guesses) g.end = Math.min(Math.max(g.lastMin, g.start) + 30, 24 * 60 - 1);
   return { rows, guesses };
+}
+
+// Legacy values have no provenance. Preserve them until explicitly released.
+export function applyGordan(g, rows) {
+  let changed = false;
+  for (const { month, amount } of rows) {
+    if (!month || !Number.isFinite(amount) || amount < 0) continue;
+    if (g.paid[month] != null && g.autoPaid?.[month] !== g.paid[month]) continue;
+    if ((g.paid[month] ?? 0) === amount) continue;
+    g.autoPaid = { ...g.autoPaid };
+    if (amount) g.paid[month] = g.autoPaid[month] = amount;
+    else { delete g.paid[month]; delete g.autoPaid[month]; }
+    changed = true;
+  }
+  return changed;
 }
