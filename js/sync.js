@@ -11,7 +11,7 @@ const state = { key: null, status: 'off', error: '', lastSync: null, cursor: nul
 // «حساب من» transactions, by id: only what the day view needs.
 let money = { cursor: null, tx: {} };
 const moneyListeners = new Set();
-const TX_KEYS = ['ts', 'amount', 'dir', 'type', 'cat', 'desc', 'cp'];
+const TX_KEYS = ['ts', 'amount', 'dir', 'type', 'cat', 'desc', 'cp', 'status'];
 const listeners = new Set();
 const emit = () => { for (const fn of listeners) fn(state); };
 const set = patch => { Object.assign(state, patch); emit(); };
