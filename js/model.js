@@ -83,7 +83,7 @@ export function liveStatus(e, now = new Date()) {
 // `estimated` ones got the usual hour of that session or shift.
 export const minutesOf = e => e.untimed ? 0 : e.end - e.start;
 export const timeLabel = e => e.untimed ? '—' : (e.estimated ? '≈' : '') + fmtTime(e.start);
-export const timeRange = e => e.untimed ? 'ساعت ثبت نشده' : `${e.estimated ? 'حدود ' : ''}${fmtTime(e.start)} تا ${fmtTime(e.end)}`;
+export const timeRange = e => e.untimed ? 'ساعت ثبت نشده' : e.source === 'money' && e.start === e.end ? `زمان پرداخت ${fmtTime(e.start)}، مدت ثبت نشده` : `${e.estimated ? 'حدود ' : ''}${fmtTime(e.start)} تا ${fmtTime(e.end)}`;
 export const isActive = e => e.status !== 'cancelled' && e.status !== 'moved';
 export const byTime = (a, b) => a.date.localeCompare(b.date) || a.start - b.start || a.end - b.end;
 export const entriesOn = k => store.all('entry').filter(e => e.date === k).sort(byTime);
@@ -678,7 +678,7 @@ const DEFAULT_MINUTES = { client: 90, shift: 90, uni: 60, personal: 60 };
 // so a change of habit shows up within a week instead of being outvoted by months of history.
 export function usualMinutes({ title, cat, groupId }) {
   const same = x => (groupId ? x.groupId === groupId : x.title === title), today = todayKey();
-  const xs = store.all('entry').filter(e => same(e) && isActive(e) && !e.untimed && e.end > e.start && e.date <= today).sort(byTime).slice(-6);
+  const xs = store.all('entry').filter(e => same(e) && isActive(e) && !e.untimed && e.source !== 'money' && e.end > e.start && e.date <= today).sort(byTime).slice(-6);
   if (xs.length) {
     const c = new Map(); xs.forEach((e, i) => { const m = e.end - e.start, v = c.get(m) || { n: 0, last: 0 }; c.set(m, { n: v.n + 1, last: i }); });
     return [...c].sort((a, b) => b[1].n - a[1].n || b[1].last - a[1].last)[0][0];
@@ -697,7 +697,7 @@ export function guessAt(date, minute, now = new Date()) {
   const taken = entriesOn(date).filter(e => isActive(e) && Math.abs(e.start - minute) < 30);
   const m = new Map();
   for (const e of store.all('entry')) {
-    if (!isActive(e) || e.untimed || e.date > today || e.date < since || fromDayKey(e.date).getDay() !== wd) continue;
+    if (!isActive(e) || e.untimed || e.source === 'money' || e.date > today || e.date < since || fromDayKey(e.date).getDay() !== wd) continue;
     const gap = Math.abs(e.start - minute);
     if (gap > 30) continue;
     const key = e.groupId || e.title;
@@ -721,7 +721,7 @@ export function patternTips(now = new Date()) {
   // 1) The same thing typed by hand on the same weekday and time in three of the last four weeks.
   const rep = new Map();
   for (const e of store.all('entry')) {
-    if (!isActive(e) || e.untimed || e.templateId || e.source === 'import' || e.movedFrom || e.date < since || e.date > today) continue;
+    if (!isActive(e) || e.untimed || e.templateId || (e.source === 'import' || e.source === 'money') || e.movedFrom || e.date < since || e.date > today) continue;
     const wd = fromDayKey(e.date).getDay(), slot = Math.round(e.start / 15) * 15, key = `${e.groupId || e.title}|${wd}|${slot}`;
     const r = rep.get(key) || { title: e.title, cat: e.cat, groupId: e.groupId || null, wd, starts: [], weeks: new Set(), last: e.date };
     r.starts.push(e.start); r.weeks.add(weekOf(e.date)); if (e.date > r.last) r.last = e.date;
@@ -780,50 +780,93 @@ export function learnedPresets(limit = 10, ctx = null) {
 export const MONEY_CATS = { food: 'غذا', personal: 'شخصی', home: 'خانه', car: 'ماشین و رفت‌وآمد', weekend: 'تفریح و سفر', health: 'سلامت و ورزش', education: 'آموزش', gift: 'هدیه', other: 'سایر' };
 // Not events of the day (subscriptions, bank fees) or not for this screen.
 const MONEY_SKIP = new Set(['digital', 'fees', 'habits']);
-const mealAt = m => m < 11 * 60 ? 'صبحانه' : m < 16 * 60 ? 'ناهار' : m < 19 * 60 ? 'کافه' : 'شام';
-const CAT_GUESS = { car: 'بنزین و ماشین', home: 'خرید خانه', personal: 'خرید شخصی', health: 'سلامت', weekend: 'تفریح', gift: 'خرید هدیه', education: 'آموزش', other: 'خرید' };
-const normDesc = s => String(s || '').replace(/[‌\s]+/g, ' ').trim();
-export const learnedTitle = desc => (store.get('moneyLearn')?.byDesc || {})[normDesc(desc)] || null;
-export async function learnTitle(desc, title) {
-  const k = normDesc(desc); if (!k) return;
-  const p = store.get('moneyLearn') || { id: 'moneyLearn', kind: 'prefs', byDesc: {} };
-  p.byDesc = { ...p.byDesc, [k]: title };
-  await store.put(p);
+const partOfDay = m => m < 11 * 60 ? 'morning' : m < 16 * 60 ? 'midday' : m < 19 * 60 ? 'afternoon' : 'night';
+const CAT_GUESS = { car: 'رفت‌وآمد', home: 'خرید خانه', personal: 'خرید شخصی', health: 'سلامت', weekend: 'تفریح', gift: 'خرید هدیه', education: 'آموزش', other: 'خرید' };
+const normDesc = s => String(s || '').replace(/[‌\s]+/g, ' ').trim().toLowerCase();
+const genericDesc = s => !s || /^(اسنپ|snapp|تپسی|tapsi|خرید|پرداخت|کارت به کارت|فروشگاه)(\s*\d+)?$/i.test(s);
+const iranTime = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran', calendar: 'gregory', numberingSystem: 'latn', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+// The bank timestamp is Tehran civil time; never derive it from a travelling device's time zone.
+function paymentTime(ts) {
+  const d = new Date(ts);
+  if (!ts || !Number.isFinite(d.getTime())) return null;
+  const p = Object.fromEntries(iranTime.formatToParts(d).map(x => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, min: +p.hour * 60 + +p.minute };
+}
+const eligibleMoney = t => t.id && t.ts && t.dir === 'out' && t.type === 'expense' &&
+  Number.isFinite(t.amount) && t.amount > 0 && !MONEY_SKIP.has(t.cat) &&
+  !['pending', 'void', 'deleted'].includes(t.status);
+const feedbackKey = (r, min) => JSON.stringify([normDesc(r.desc || r.cp), r.cat || 'other', partOfDay(min)]);
+// Learn only from still-active accepted entries and the corresponding observed transaction.
+// Recompute the index from the mirror; undo/delete retracts feedback and old unscoped preferences do not train it.
+function confirmedMoneyFeedback(txs) {
+  const byId = new Map(txs.filter(eligibleMoney).map(t => [t.id, t])), feedback = new Map();
+  for (const e of store.all('entry')) {
+    if (!isActive(e) || e.source !== 'money' || !e.title || e.fromTx?.length !== 1) continue;
+    const t = byId.get(e.fromTx[0]), p = t && paymentTime(t.ts);
+    if (!p || genericDesc(normDesc(t.desc || t.cp))) continue;
+    const key = feedbackKey(t, p.min), list = feedback.get(key) || [];
+    list.push({ ...p, title: e.title }); feedback.set(key, list);
+  }
+  return feedback;
+}
+function learnedTitle(r, feedback, date) {
+  if (genericDesc(normDesc(r.desc))) return null;
+  const titles = new Set((feedback.get(feedbackKey(r, r.min)) || [])
+    .filter(x => x.date < date || (x.date === date && x.min < r.min)).map(x => x.title));
+  return titles.size === 1 ? [...titles][0] : null;
+}
+function likelyTitle(r) {
+  const desc = normDesc(r.desc);
+  if (r.cat === 'food') {
+    // Explicit meal words are evidence; a generic provider or the hour alone isn't.
+    const named = ['صبحانه', 'ناهار', 'شام', 'کافه'].find(x => desc.includes(x));
+    if (named === 'کافه' && r.min < 11 * 60 && r.near?.rel === 'after') return 'صبحانه';
+    return named || 'خوراک';
+  }
+  if (r.cat === 'car') {
+    if (desc.includes('بنزین') || desc.includes('پمپ بنزین')) return 'سوخت';
+    if (desc.includes('کارواش')) return 'کارواش';
+  }
+  return CAT_GUESS[r.cat] || 'خرید';
 }
 
 export function dayMoney(k, txs) {
-  const items = entriesOn(k).filter(e => isActive(e) && !e.untimed && !e.fromTx);
+  const items = entriesOn(k).filter(e => isActive(e) && !e.untimed && !e.estimated && !e.fromTx && e.end > e.start);
   const used = new Set(store.all('entry').flatMap(e => e.fromTx || []));
   const off = store.get('tips')?.dismissed || {};
-  const rows = [];
+  const rows = [], feedback = confirmedMoneyFeedback(txs), seen = new Set();
   for (const t of txs) {
-    if (!t.ts || t.dir !== 'out' || t.type !== 'expense' || MONEY_SKIP.has(t.cat)) continue;
-    const d = new Date(t.ts);
-    if (dayKey(d) !== k) continue;
-    const min = d.getHours() * 60 + d.getMinutes();
-    // Where it sits: during a session, just after (≤45 min), or just before (≤30 min).
+    if (!eligibleMoney(t) || seen.has(t.id)) continue;
+    seen.add(t.id);
+    const p = paymentTime(t.ts);
+    if (!p || p.date !== k) continue;
+    const min = p.min;
+    // Half-open intervals: a payment at the end is after the session, not during it.
     let near = null;
     for (const e of items) {
-      const rel = min >= e.start && min <= e.end ? 'during' : min > e.end && min - e.end <= 45 ? 'after' : min < e.start && e.start - min <= 30 ? 'before' : null;
+      const rel = min >= e.start && min < e.end ? 'during' : min >= e.end && min - e.end <= 45 ? 'after' : min < e.start && e.start - min <= 30 ? 'before' : null;
       if (!rel) continue;
       const gap = rel === 'during' ? 0 : rel === 'after' ? min - e.end : e.start - min;
-      if (!near || gap < near.gap) near = { e, rel, gap };
+      if (!near || gap < near.gap || (gap === near.gap && rel === 'during')) near = { e, rel, gap };
     }
     rows.push({ id: t.id, min, amount: t.amount, cat: t.cat || 'other', label: MONEY_CATS[t.cat] || 'خرج', desc: t.desc || t.cp || '', near, used: used.has(t.id) });
   }
-  rows.sort((a, b) => a.min - b.min);
-  // Gaps: what was probably done, from what was bought and when. Purchases within 20 minutes count as one stop.
+  rows.sort((a, b) => a.min - b.min || String(a.id).localeCompare(String(b.id)));
+  // A payment is one observation. Close timestamps don't prove a common stop or an activity duration.
   const guesses = [];
   for (const r of rows) {
-    if (r.used || (r.near && r.near.rel === 'during') || off[`tx|${r.id}`]) continue;
-    const last = guesses[guesses.length - 1];
-    if (last && r.min - last.lastMin <= 20) { last.tx.push(r); last.lastMin = r.min; continue; }
-    const title = learnedTitle(r.desc) || (r.cat === 'food' ? mealAt(r.min) : CAT_GUESS[r.cat] || 'خرید');
-    guesses.push({ key: `tx|${r.id}`, title, start: r.min, lastMin: r.min, tx: [r], learned: !!learnedTitle(r.desc), near: r.near });
+    if (r.used || r.near?.rel === 'during' || off[`tx|${r.id}`]) continue;
+    const learned = learnedTitle(r, feedback, k);
+    guesses.push({ key: `tx|${r.id}`, title: learned || likelyTitle(r), start: r.min, end: r.min, tx: [r], learned: !!learned, near: r.near });
   }
-  for (const g of guesses) g.end = Math.min(Math.max(g.lastMin, g.start) + 30, 24 * 60 - 1);
   return { rows, guesses };
 }
+
+// A deterministic entry ID makes the same accepted payment converge across devices.
+export const moneyEntry = (date, g, title = g.title) => newEntry({
+  id: `money_${encodeURIComponent(String(g.tx[0].id))}`, date, start: g.start, end: g.start,
+  title, cat: 'personal', source: 'money', fromTx: [g.tx[0].id],
+});
 
 // Legacy values have no provenance. Preserve them until explicitly released.
 export function applyGordan(g, rows) {
