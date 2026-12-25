@@ -7,7 +7,7 @@ import {
   weekStart, fmtTime, toMin, toNum, toHHMM, weekdayName, jDayMonth, jMonthYear, daysLabel,
   newEntry, logChange, liveStatus, isActive, byTime, entriesOn, ensureRange, applyTemplate,
   groups, seriesOf, sessionInfo, groupStatus, numberSessions, headcount, lastHeadcount, learnedPresets, isPaid, awaitingPayment,
-  owedNow, seriesDue, minutesOf, timeLabel, timeRange, usualMinutes, guessAt, patternTips, dayMoney, learnTitle, seriesDone, refreshBills, monthStats, monthKeyOf, shiftPay, shiftRate, GORDAN_RE, gordan, gordanMonth, priceRow, priceOf, sessionKind, money, invoiceOf, profile, headcountChoices,
+  owedNow, seriesDue, minutesOf, timeLabel, timeRange, usualMinutes, guessAt, patternTips, dayMoney, moneyEntry, seriesDone, refreshBills, monthStats, monthKeyOf, shiftPay, shiftRate, GORDAN_RE, gordan, gordanMonth, priceRow, priceOf, sessionKind, money, invoiceOf, profile, headcountChoices,
 } from './model.js';
 
 const $ = s => document.querySelector(s);
@@ -55,7 +55,7 @@ function itemHTML(e, compact = false) {
   }[st];
   return `<button class="item ${st === 'moved' ? 'cancelled' : st} ${compact ? 'compact' : ''} ${e.id === state.lastNew ? 'new' : ''}" data-open="${e.id}">
     <i class="dot" style="background:var(--c-${e.cat})"></i>
-    <span class="time ${e.untimed ? 'nt' : ''}">${timeLabel(e)}<small>${e.untimed ? 'بدون ساعت' : fmtTime(e.end)}</small></span>
+    <span class="time ${e.untimed ? 'nt' : ''}">${timeLabel(e)}<small>${e.untimed ? 'بدون ساعت' : e.source === 'money' && e.start === e.end ? 'مدت ثبت نشده' : fmtTime(e.end)}</small></span>
     <span class="txt"><span class="title">${esc(e.title)}</span>${compact ? '' : `<span class="sub">${esc(metaLine(e))}</span>`}</span>${compact ? '' : right}</button>`;
 }
 
@@ -102,7 +102,7 @@ function dayList(items, money) {
 }
 function guessRow(g) {
   const place = g.tx.map(r => r.desc).find(Boolean);
-  const sub = ['احتمالاً', g.near && `${REL[g.near.rel]} ${esc(g.near.e.title)}`, place && esc(place)].filter(Boolean).join('، ');
+  const sub = ['احتمالاً', g.near && `${REL[g.near.rel]} برنامهٔ ${esc(g.near.e.title)}`, place && esc(place)].filter(Boolean).join('، ');
   return `<div class="ghost"><button class="gh-main" data-gname="${esc(g.key)}" aria-label="ثبت با عنوان دیگر"><span class="time">${fmtTime(g.start)}</span><span class="txt"><span class="title">${esc(g.title)}؟</span><span class="sub">${sub}</span></span></button>
     <button class="gh-b yes" data-gyes="${esc(g.key)}" aria-label="درست است، ثبت شود">✓</button><button class="gh-b" data-tipno="${esc(g.key)}" aria-label="نه">✕</button></div>`;
 }
@@ -111,10 +111,9 @@ async function acceptGuess(key, rename) {
   if (!g) return;
   let title = g.title;
   if (rename) { title = (prompt('این‌جا چه کاری بود؟', g.title) || '').trim(); if (!title) return; }
-  const e = newEntry({ date: dayKey(selDate()), start: g.start, end: g.end, title, cat: 'personal', source: 'money', fromTx: g.tx.map(r => r.id) });
+  const e = moneyEntry(dayKey(selDate()), g, title);
+  if (store.get(e.id)) return;
   await store.put(e);
-  // Next time the same shop or description suggests the same thing.
-  for (const r of g.tx) if (r.desc) await learnTitle(r.desc, title);
   await render(false);
   toast(`ثبت شد: ${title}، ${fmtTime(g.start)}`, async () => { await store.remove(e); render(false); });
 }
@@ -197,7 +196,7 @@ function week() {
   const table = days.map((d, ri) => {
     const k = dayKey(d), items = entriesOn(k), isT = k === todayK;
     const blocks = items.map(e => `<button class="blk ${isActive(e) ? '' : 'cancelled'} ${e.untimed ? 'untimed' : ''}" data-open="${e.id}" title="${esc(e.title)}، ${timeRange(e)}"
-      style="--mark:var(--c-${e.cat});background:var(--t-${e.cat});right:calc(${pct(e.start)}% + 2px);width:calc(${pct(e.end) - pct(e.start)}% - 4px);animation-delay:${ri * 45}ms"><span>${esc(e.title)}</span><small>${timeLabel(e)}${headcount(e) != null ? `، ${fa(headcount(e))} نفر` : ''}</small></button>`).join('');
+      style="--mark:var(--c-${e.cat});background:var(--t-${e.cat});right:calc(${pct(e.start)}% + 2px);width:${e.end === e.start ? '8px' : `calc(${pct(e.end) - pct(e.start)}% - 4px)`};animation-delay:${ri * 45}ms"><span>${esc(e.title)}</span><small>${timeLabel(e)}${headcount(e) != null ? `، ${fa(headcount(e))} نفر` : ''}</small></button>`).join('');
     return `<div class="wk-row ${isT ? 'today' : ''}"><div class="wk-day"><b>${weekdayName(d)}</b><span>${jDayMonth(d)}${isT ? '، امروز' : ''}</span></div>
       <div class="wk-track">${grid}${items.length ? blocks : '<div class="free">آزاد</div>'}${isT ? `<i class="nowline" style="right:${pct(m)}%"></i>` : ''}</div></div>`;
   }).join('');
@@ -206,7 +205,7 @@ function week() {
   const mini = days.map((d, ri) => {
     const k = dayKey(d), items = entriesOn(k), isT = k === todayK;
     return `<button class="mw-row ${isT ? 'today' : ''}" data-mw="${ri}"><span class="mw-day"><b>${weekdayName(d)}</b><span>${jDayMonth(d)}</span></span>
-      <span class="mw-track">${items.map(e => `<i class="mw-seg" style="right:${pct(e.start)}%;width:calc(${pct(e.end) - pct(e.start)}% - 2px);background:var(--c-${e.cat});${isActive(e) ? (e.untimed ? 'opacity:.45;' : '') : 'opacity:.25;'}animation-delay:${ri * 50}ms"></i>`).join('')}${isT ? `<i class="nowline" style="right:${pct(m)}%"></i>` : ''}</span>
+      <span class="mw-track">${items.map(e => `<i class="mw-seg" style="right:${pct(e.start)}%;width:${e.end === e.start ? '4px' : `calc(${pct(e.end) - pct(e.start)}% - 2px)`};background:var(--c-${e.cat});${isActive(e) ? (e.untimed ? 'opacity:.45;' : '') : 'opacity:.25;'}animation-delay:${ri * 50}ms"></i>`).join('')}${isT ? `<i class="nowline" style="right:${pct(m)}%"></i>` : ''}</span>
       <span class="mw-n">${items.length ? fa(items.length) : 'آزاد'}</span></button>
       <div class="mw-open ${state.mwOpen.has(k) ? 'on' : ''}" data-mwopen="${ri}" data-mwk="${k}"><div>${items.map(e => `<button class="mw-li ${isActive(e) ? '' : 'cancelled'}" data-open="${e.id}"><i class="dot" style="background:var(--c-${e.cat})"></i><b>${timeLabel(e)}</b><span>${esc(e.title)}</span></button>`).join('')}<div style="height:6px"></div></div></div>`;
   }).join('');
@@ -1117,7 +1116,8 @@ document.addEventListener('click', async ev => {
     }
     const pc = t.closest('[data-pickcat]'); if (pc) { pc.parentNode.querySelectorAll('.chip').forEach(c => c.classList.toggle('sel', c === pc)); s.cat = pc.dataset.pickcat; return; }
     if (act === 'save-item') {
-      const start = toMin($('#fStart').value), end = Math.max(toMin($('#fEnd').value), start + 5);
+      const start = toMin($('#fStart').value), rawEnd = toMin($('#fEnd').value);
+      const end = e.source === 'money' && e.start === e.end && start === e.start && rawEnd === e.end ? rawEnd : Math.max(rawEnd, start + 5);
       await updateItem(e, x => { x.title = $('#fTitle').value.trim() || x.title; if (start !== x.start || end !== x.end) { delete x.untimed; delete x.estimated; } x.start = start; x.end = end; x.cat = s.cat || x.cat; x.note = $('#fNote').value.trim() || null; if ($('#fPrice')) x.price = toNum($('#fPrice').value); logChange(x, { edit: true }); });
       toast('ذخیره شد'); closeSheet(); return;
     }
